@@ -88,6 +88,95 @@ defmodule SymphonyElixir.CoreTest do
     assert {:error, {:unsupported_tracker_kind, "123"}} = Config.validate!()
   end
 
+  test "github project tracker config uses project status workflow" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_endpoint: nil,
+      tracker_api_token: "$GITHUB_TOKEN",
+      tracker_project_slug: nil,
+      tracker_owner_type: "org",
+      tracker_owner: "GraoDireto",
+      tracker_project_number: 5,
+      tracker_status_field: nil,
+      tracker_active_states: nil,
+      tracker_terminal_states: nil
+    )
+
+    previous_token = System.get_env("GITHUB_TOKEN")
+    System.put_env("GITHUB_TOKEN", "github-token")
+    on_exit(fn -> restore_env("GITHUB_TOKEN", previous_token) end)
+
+    config = Config.settings!()
+
+    assert config.tracker.kind == "github_project"
+    assert config.tracker.endpoint == "https://api.github.com/graphql"
+    assert config.tracker.api_key == "github-token"
+    assert config.tracker.owner_type == "org"
+    assert config.tracker.owner == "GraoDireto"
+    assert config.tracker.project_number == 5
+    assert config.tracker.status_field == "Status"
+    assert config.tracker.active_states == ["Ready", "In progress"]
+    assert config.tracker.terminal_states == ["Done"]
+    assert :ok = Config.validate!()
+  end
+
+  test "github project tracker config validates required fields" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_api_token: nil,
+      tracker_project_slug: nil,
+      tracker_owner_type: "org",
+      tracker_owner: "GraoDireto",
+      tracker_project_number: 5
+    )
+
+    assert {:error, :missing_github_api_token} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_api_token: "token",
+      tracker_project_slug: nil,
+      tracker_owner_type: nil,
+      tracker_owner: "GraoDireto",
+      tracker_project_number: 5
+    )
+
+    assert {:error, :missing_github_owner_type} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_api_token: "token",
+      tracker_project_slug: nil,
+      tracker_owner_type: "team",
+      tracker_owner: "GraoDireto",
+      tracker_project_number: 5
+    )
+
+    assert {:error, {:unsupported_github_owner_type, "team"}} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_api_token: "token",
+      tracker_project_slug: nil,
+      tracker_owner_type: "org",
+      tracker_owner: nil,
+      tracker_project_number: 5
+    )
+
+    assert {:error, :missing_github_owner} = Config.validate!()
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "github_project",
+      tracker_api_token: "token",
+      tracker_project_slug: nil,
+      tracker_owner_type: "org",
+      tracker_owner: "GraoDireto",
+      tracker_project_number: nil
+    )
+
+    assert {:error, :missing_github_project_number} = Config.validate!()
+  end
+
   test "current WORKFLOW.md file is valid and complete" do
     original_workflow_path = Workflow.workflow_file_path()
     on_exit(fn -> Workflow.set_workflow_file_path(original_workflow_path) end)
@@ -263,7 +352,7 @@ defmodule SymphonyElixir.CoreTest do
           }
         },
         claimed: MapSet.new([issue_id]),
-        codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+        agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
         retry_attempts: %{}
       }
 
@@ -326,7 +415,7 @@ defmodule SymphonyElixir.CoreTest do
           }
         },
         claimed: MapSet.new([issue_id]),
-        codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+        agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
         retry_attempts: %{}
       }
 
@@ -446,7 +535,7 @@ defmodule SymphonyElixir.CoreTest do
         }
       },
       claimed: MapSet.new([issue_id]),
-      codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+      agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
       retry_attempts: %{}
     }
 
@@ -493,7 +582,7 @@ defmodule SymphonyElixir.CoreTest do
         }
       },
       claimed: MapSet.new([issue_id]),
-      codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+      agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
       retry_attempts: %{}
     }
 
@@ -542,7 +631,7 @@ defmodule SymphonyElixir.CoreTest do
         }
       },
       claimed: MapSet.new([issue_id]),
-      codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+      agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
       retry_attempts: %{}
     }
 
@@ -808,8 +897,8 @@ defmodule SymphonyElixir.CoreTest do
       poll_check_in_progress: false,
       tick_timer_ref: nil,
       tick_token: stale_tick_token,
-      codex_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
-      codex_rate_limits: nil
+      agent_totals: %{input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
+      agent_rate_limits: nil
     }
 
     assert {:reply, %{queued: true, coalesced: false}, refreshed_state} =
@@ -1274,7 +1363,7 @@ defmodule SymphonyElixir.CoreTest do
                  issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end
                )
 
-      assert_receive {:codex_worker_update, "issue-live-updates",
+      assert_receive {:agent_worker_update, "issue-live-updates",
                       %{
                         event: :session_started,
                         timestamp: %DateTime{},

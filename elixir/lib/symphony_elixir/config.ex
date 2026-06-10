@@ -83,6 +83,30 @@ defmodule SymphonyElixir.Config do
     end
   end
 
+  @supported_agent_kinds ["codex", "claude_code"]
+
+  @spec agent_kind() :: String.t()
+  def agent_kind do
+    case Application.get_env(:symphony_elixir, :agent_kind_override) do
+      kind when kind in @supported_agent_kinds ->
+        kind
+
+      _ ->
+        case settings!().agent.kind do
+          kind when kind in @supported_agent_kinds -> kind
+          _ -> "codex"
+        end
+    end
+  end
+
+  @spec stall_timeout_ms() :: non_neg_integer()
+  def stall_timeout_ms do
+    case agent_kind() do
+      "claude_code" -> settings!().claude_code.stall_timeout_ms
+      _ -> settings!().codex.stall_timeout_ms
+    end
+  end
+
   @spec server_port() :: non_neg_integer() | nil
   def server_port do
     case Application.get_env(:symphony_elixir, :server_port_override) do
@@ -116,10 +140,13 @@ defmodule SymphonyElixir.Config do
 
   defp validate_semantics(settings) do
     cond do
+      not is_nil(settings.agent.kind) and settings.agent.kind not in @supported_agent_kinds ->
+        {:error, {:unsupported_agent_kind, settings.agent.kind}}
+
       is_nil(settings.tracker.kind) ->
         {:error, :missing_tracker_kind}
 
-      settings.tracker.kind not in ["linear", "memory"] ->
+      settings.tracker.kind not in ["linear", "memory", "github_project"] ->
         {:error, {:unsupported_tracker_kind, settings.tracker.kind}}
 
       settings.tracker.kind == "linear" and not is_binary(settings.tracker.api_key) ->
@@ -127,6 +154,21 @@ defmodule SymphonyElixir.Config do
 
       settings.tracker.kind == "linear" and not is_binary(settings.tracker.project_slug) ->
         {:error, :missing_linear_project_slug}
+
+      settings.tracker.kind == "github_project" and not is_binary(settings.tracker.api_key) ->
+        {:error, :missing_github_api_token}
+
+      settings.tracker.kind == "github_project" and not is_binary(settings.tracker.owner_type) ->
+        {:error, :missing_github_owner_type}
+
+      settings.tracker.kind == "github_project" and settings.tracker.owner_type not in ["org", "user"] ->
+        {:error, {:unsupported_github_owner_type, settings.tracker.owner_type}}
+
+      settings.tracker.kind == "github_project" and not is_binary(settings.tracker.owner) ->
+        {:error, :missing_github_owner}
+
+      settings.tracker.kind == "github_project" and not is_integer(settings.tracker.project_number) ->
+        {:error, :missing_github_project_number}
 
       true ->
         :ok

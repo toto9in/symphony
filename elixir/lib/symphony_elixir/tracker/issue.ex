@@ -1,6 +1,6 @@
-defmodule SymphonyElixir.Linear.Issue do
+defmodule SymphonyElixir.Tracker.Issue do
   @moduledoc """
-  Normalized Linear issue representation used by the orchestrator.
+  Normalized issue representation used by tracker adapters and the orchestrator.
   """
 
   defstruct [
@@ -13,11 +13,15 @@ defmodule SymphonyElixir.Linear.Issue do
     :branch_name,
     :url,
     :assignee_id,
+    :tracker_kind,
+    :tracker_item_id,
+    :source_id,
     blocked_by: [],
     labels: [],
     assigned_to_worker: true,
     created_at: nil,
-    updated_at: nil
+    updated_at: nil,
+    metadata: %{}
   ]
 
   @type t :: %__MODULE__{
@@ -30,10 +34,14 @@ defmodule SymphonyElixir.Linear.Issue do
           branch_name: String.t() | nil,
           url: String.t() | nil,
           assignee_id: String.t() | nil,
+          tracker_kind: String.t() | nil,
+          tracker_item_id: String.t() | nil,
+          source_id: String.t() | nil,
           labels: [String.t()],
           assigned_to_worker: boolean(),
           created_at: DateTime.t() | nil,
-          updated_at: DateTime.t() | nil
+          updated_at: DateTime.t() | nil,
+          metadata: map()
         }
 
   @spec label_names(t()) :: [String.t()]

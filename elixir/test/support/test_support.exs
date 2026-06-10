@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TestSupport do
       alias SymphonyElixir.Config
       alias SymphonyElixir.HttpServer
       alias SymphonyElixir.Linear.Client
-      alias SymphonyElixir.Linear.Issue
+      alias SymphonyElixir.Tracker.Issue
       alias SymphonyElixir.Orchestrator
       alias SymphonyElixir.PromptBuilder
       alias SymphonyElixir.StatusDashboard
@@ -41,6 +41,7 @@ defmodule SymphonyElixir.TestSupport do
         on_exit(fn ->
           Application.delete_env(:symphony_elixir, :workflow_file_path)
           Application.delete_env(:symphony_elixir, :server_port_override)
+          Application.delete_env(:symphony_elixir, :agent_kind_override)
           Application.delete_env(:symphony_elixir, :memory_tracker_issues)
           Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
           File.rm_rf(workflow_root)
@@ -96,6 +97,10 @@ defmodule SymphonyElixir.TestSupport do
           tracker_endpoint: "https://api.linear.app/graphql",
           tracker_api_token: "token",
           tracker_project_slug: "project",
+          tracker_owner_type: nil,
+          tracker_owner: nil,
+          tracker_project_number: nil,
+          tracker_status_field: nil,
           tracker_assignee: nil,
           tracker_required_labels: [],
           tracker_active_states: ["Todo", "In Progress"],
@@ -104,10 +109,17 @@ defmodule SymphonyElixir.TestSupport do
           workspace_root: Path.join(System.tmp_dir!(), "symphony_workspaces"),
           worker_ssh_hosts: [],
           worker_max_concurrent_agents_per_host: nil,
+          agent_kind: nil,
           max_concurrent_agents: 10,
           max_turns: 20,
           max_retry_backoff_ms: 300_000,
           max_concurrent_agents_by_state: %{},
+          claude_code_command: nil,
+          claude_code_model: nil,
+          claude_code_permission_mode: nil,
+          claude_code_turn_timeout_ms: nil,
+          claude_code_read_timeout_ms: nil,
+          claude_code_stall_timeout_ms: nil,
           codex_command: "codex app-server",
           codex_approval_policy: %{reject: %{sandbox_approval: true, rules: true, mcp_elicitations: true}},
           codex_thread_sandbox: "workspace-write",
@@ -134,6 +146,10 @@ defmodule SymphonyElixir.TestSupport do
     tracker_endpoint = Keyword.get(config, :tracker_endpoint)
     tracker_api_token = Keyword.get(config, :tracker_api_token)
     tracker_project_slug = Keyword.get(config, :tracker_project_slug)
+    tracker_owner_type = Keyword.get(config, :tracker_owner_type)
+    tracker_owner = Keyword.get(config, :tracker_owner)
+    tracker_project_number = Keyword.get(config, :tracker_project_number)
+    tracker_status_field = Keyword.get(config, :tracker_status_field)
     tracker_assignee = Keyword.get(config, :tracker_assignee)
     tracker_required_labels = Keyword.get(config, :tracker_required_labels)
     tracker_active_states = Keyword.get(config, :tracker_active_states)
@@ -142,10 +158,17 @@ defmodule SymphonyElixir.TestSupport do
     workspace_root = Keyword.get(config, :workspace_root)
     worker_ssh_hosts = Keyword.get(config, :worker_ssh_hosts)
     worker_max_concurrent_agents_per_host = Keyword.get(config, :worker_max_concurrent_agents_per_host)
+    agent_kind = Keyword.get(config, :agent_kind)
     max_concurrent_agents = Keyword.get(config, :max_concurrent_agents)
     max_turns = Keyword.get(config, :max_turns)
     max_retry_backoff_ms = Keyword.get(config, :max_retry_backoff_ms)
     max_concurrent_agents_by_state = Keyword.get(config, :max_concurrent_agents_by_state)
+    claude_code_command = Keyword.get(config, :claude_code_command)
+    claude_code_model = Keyword.get(config, :claude_code_model)
+    claude_code_permission_mode = Keyword.get(config, :claude_code_permission_mode)
+    claude_code_turn_timeout_ms = Keyword.get(config, :claude_code_turn_timeout_ms)
+    claude_code_read_timeout_ms = Keyword.get(config, :claude_code_read_timeout_ms)
+    claude_code_stall_timeout_ms = Keyword.get(config, :claude_code_stall_timeout_ms)
     codex_command = Keyword.get(config, :codex_command)
     codex_approval_policy = Keyword.get(config, :codex_approval_policy)
     codex_thread_sandbox = Keyword.get(config, :codex_thread_sandbox)
@@ -173,6 +196,10 @@ defmodule SymphonyElixir.TestSupport do
         "  endpoint: #{yaml_value(tracker_endpoint)}",
         "  api_key: #{yaml_value(tracker_api_token)}",
         "  project_slug: #{yaml_value(tracker_project_slug)}",
+        "  owner_type: #{yaml_value(tracker_owner_type)}",
+        "  owner: #{yaml_value(tracker_owner)}",
+        "  project_number: #{yaml_value(tracker_project_number)}",
+        "  status_field: #{yaml_value(tracker_status_field)}",
         "  assignee: #{yaml_value(tracker_assignee)}",
         "  required_labels: #{yaml_value(tracker_required_labels)}",
         "  active_states: #{yaml_value(tracker_active_states)}",
@@ -182,11 +209,7 @@ defmodule SymphonyElixir.TestSupport do
         "workspace:",
         "  root: #{yaml_value(workspace_root)}",
         worker_yaml(worker_ssh_hosts, worker_max_concurrent_agents_per_host),
-        "agent:",
-        "  max_concurrent_agents: #{yaml_value(max_concurrent_agents)}",
-        "  max_turns: #{yaml_value(max_turns)}",
-        "  max_retry_backoff_ms: #{yaml_value(max_retry_backoff_ms)}",
-        "  max_concurrent_agents_by_state: #{yaml_value(max_concurrent_agents_by_state)}",
+        agent_yaml(agent_kind, max_concurrent_agents, max_turns, max_retry_backoff_ms, max_concurrent_agents_by_state),
         "codex:",
         "  command: #{yaml_value(codex_command)}",
         "  approval_policy: #{yaml_value(codex_approval_policy)}",
@@ -195,6 +218,14 @@ defmodule SymphonyElixir.TestSupport do
         "  turn_timeout_ms: #{yaml_value(codex_turn_timeout_ms)}",
         "  read_timeout_ms: #{yaml_value(codex_read_timeout_ms)}",
         "  stall_timeout_ms: #{yaml_value(codex_stall_timeout_ms)}",
+        claude_code_yaml(
+          claude_code_command,
+          claude_code_model,
+          claude_code_permission_mode,
+          claude_code_turn_timeout_ms,
+          claude_code_read_timeout_ms,
+          claude_code_stall_timeout_ms
+        ),
         hooks_yaml(hook_after_create, hook_before_run, hook_after_run, hook_before_remove, hook_timeout_ms),
         observability_yaml(observability_enabled, observability_refresh_ms, observability_render_interval_ms),
         server_yaml(server_port, server_host),
@@ -227,6 +258,35 @@ defmodule SymphonyElixir.TestSupport do
   end
 
   defp yaml_value(value), do: yaml_value(to_string(value))
+
+  defp agent_yaml(agent_kind, max_concurrent_agents, max_turns, max_retry_backoff_ms, max_concurrent_agents_by_state) do
+    [
+      "agent:",
+      agent_kind && "  kind: #{yaml_value(agent_kind)}",
+      "  max_concurrent_agents: #{yaml_value(max_concurrent_agents)}",
+      "  max_turns: #{yaml_value(max_turns)}",
+      "  max_retry_backoff_ms: #{yaml_value(max_retry_backoff_ms)}",
+      "  max_concurrent_agents_by_state: #{yaml_value(max_concurrent_agents_by_state)}"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp claude_code_yaml(nil, nil, nil, nil, nil, nil), do: nil
+
+  defp claude_code_yaml(command, model, permission_mode, turn_timeout_ms, read_timeout_ms, stall_timeout_ms) do
+    [
+      "claude_code:",
+      command && "  command: #{yaml_value(command)}",
+      model && "  model: #{yaml_value(model)}",
+      permission_mode && "  permission_mode: #{yaml_value(permission_mode)}",
+      turn_timeout_ms && "  turn_timeout_ms: #{yaml_value(turn_timeout_ms)}",
+      read_timeout_ms && "  read_timeout_ms: #{yaml_value(read_timeout_ms)}",
+      stall_timeout_ms && "  stall_timeout_ms: #{yaml_value(stall_timeout_ms)}"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
 
   defp hooks_yaml(nil, nil, nil, nil, timeout_ms), do: "hooks:\n  timeout_ms: #{yaml_value(timeout_ms)}"
 

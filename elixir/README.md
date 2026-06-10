@@ -13,15 +13,15 @@ This directory contains the current Elixir/OTP implementation of Symphony, based
 
 ## How it works
 
-1. Polls Linear for candidate work
+1. Polls the configured tracker for candidate work
 2. Creates a workspace per issue
 3. Launches Codex in [App Server mode](https://developers.openai.com/codex/app-server/) inside the
    workspace
 4. Sends a workflow prompt to Codex
 5. Keeps Codex working on the issue until the work is done
 
-During app-server sessions, Symphony also serves a client-side `linear_graphql` tool so that repo
-skills can make raw Linear GraphQL calls.
+During Linear-backed app-server sessions, Symphony also serves a client-side `linear_graphql` tool
+so that repo skills can make raw Linear GraphQL calls.
 
 If a claimed issue moves to a terminal state (`Done`, `Closed`, `Cancelled`, or `Duplicate`),
 Symphony stops the active agent for that issue and cleans up matching workspaces.
@@ -29,7 +29,7 @@ Symphony stops the active agent for that issue and cleans up matching workspaces
 If Codex reports that operator input, approval, or MCP elicitation is required, Symphony keeps the
 issue claimed and exposes it as blocked in the runtime state, JSON API, and dashboard. Blocked
 entries are in memory only; restarting the orchestrator clears that blocked map, so any still-active
-Linear issue can become a dispatch candidate again after restart.
+tracker issue can become a dispatch candidate again after restart.
 
 ## How to use it
 
@@ -84,6 +84,8 @@ Optional flags:
 
 - `--logs-root` tells Symphony to write logs under a different directory (default: `./log`)
 - `--port` also starts the Phoenix observability service (default: disabled)
+- `--agent <codex|claude_code>` selects the coding agent backend, overriding `agent.kind` in
+  `WORKFLOW.md` (default: `codex`)
 
 The `WORKFLOW.md` file uses YAML front matter for configuration, plus a Markdown body used as the
 Codex session prompt.
@@ -130,15 +132,42 @@ Notes:
 - Workflows that run package managers or other commands that resolve external hosts should set
   `networkAccess: true` in `codex.turn_sandbox_policy`; otherwise DNS/network access may be denied
   by the Codex turn sandbox.
-- `agent.max_turns` caps how many back-to-back Codex turns Symphony will run in a single agent
+- `agent.max_turns` caps how many back-to-back agent turns Symphony will run in a single agent
   invocation when a turn completes normally but the issue is still in an active state. Default: `20`.
+- `agent.kind` selects the coding agent backend: `codex` (default) or `claude_code`. The CLI
+  `--agent` flag overrides this value. The workflow body (prompt) is agent-agnostic, so the same
+  `WORKFLOW.md` works with either backend.
+- For `agent.kind: claude_code`, Symphony drives the Claude Code CLI (`claude`) in headless
+  streaming mode (`--input-format stream-json --output-format stream-json`). `claude` must be
+  installed and authenticated (`ANTHROPIC_API_KEY` or `claude login`) on every worker host. Codex's
+  `approval_policy`/`thread_sandbox`/`turn_sandbox_policy` do not apply; isolation comes from the
+  per-issue workspace cwd and `claude_code.permission_mode`. Configurable fields under `claude_code`:
+  `command` (default `claude`), `model`, `permission_mode` (default `bypassPermissions`),
+  `allowed_tools`, `disallowed_tools`, `mcp_config`, `extra_args`, and `turn_timeout_ms` /
+  `read_timeout_ms` / `stall_timeout_ms`.
+
+```yaml
+agent:
+  kind: claude_code
+claude_code:
+  command: claude
+  model: claude-opus-4-8
+  permission_mode: bypassPermissions
+```
+
 - If the Markdown body is blank, Symphony uses a default prompt template that includes the issue
   identifier, title, and body.
 - Use `hooks.after_create` to bootstrap a fresh workspace. For a Git-backed repo, you can run
   `git clone ... .` there, along with any other setup commands you need.
 - If a hook needs `mise exec` inside a freshly cloned workspace, trust the repo config and fetch
   the project dependencies in `hooks.after_create` before invoking `mise` later from other hooks.
-- `tracker.api_key` reads from `LINEAR_API_KEY` when unset or when value is `$LINEAR_API_KEY`.
+- `tracker.kind` supports `linear`, `github_project`, and `memory` for tests/local development.
+- `tracker.api_key` reads from `LINEAR_API_KEY` for Linear and `GITHUB_TOKEN` for GitHub Projects
+  when unset. Explicit `$VAR` values are resolved from that environment variable.
+- For `tracker.kind: github_project`, Symphony reads GitHub ProjectV2 items and uses the configured
+  single-select field, default `Status`, as the operational issue state. The default active states
+  are `Ready` and `In progress`; the default terminal state is `Done`. `Backlog` and `In review`
+  are non-active, non-terminal states.
 - For path values, `~` is expanded to the home directory.
 - For env-backed path values, use `$VAR`. `workspace.root` resolves `$VAR` before path handling,
   while `codex.command` stays a shell command string and any `$VAR` expansion there happens in the
@@ -153,7 +182,24 @@ hooks:
   after_create: |
     git clone --depth 1 "$SOURCE_REPO_URL" .
 codex:
-  command: "$CODEX_BIN --config 'model=\"gpt-5.5\"' app-server"
+  command: '$CODEX_BIN --config ''model="gpt-5.5"'' app-server'
+```
+
+GitHub Projects example:
+
+```yaml
+tracker:
+  kind: github_project
+  api_key: $GITHUB_TOKEN
+  owner_type: org
+  owner: GraoDireto
+  project_number: 5
+  status_field: Status
+  active_states:
+    - Ready
+    - In progress
+  terminal_states:
+    - Done
 ```
 
 - If `WORKFLOW.md` is missing or has invalid YAML at startup, Symphony does not boot.
@@ -200,6 +246,7 @@ Optional environment variables:
 - `SYMPHONY_LIVE_SSH_WORKER_HOSTS` uses those SSH hosts when set, as a comma-separated list
 
 `make e2e` runs two live scenarios:
+
 - one with a local worker
 - one with SSH workers
 

@@ -307,15 +307,15 @@ defmodule SymphonyElixir.StatusDashboard do
 
   defp snapshot_with_samples(token_samples, now_ms) do
     case snapshot_payload() do
-      {:ok, %{running: running, retrying: retrying, codex_totals: codex_totals} = snapshot} ->
-        total_tokens = Map.get(codex_totals, :total_tokens, 0)
+      {:ok, %{running: running, retrying: retrying, agent_totals: agent_totals} = snapshot} ->
+        total_tokens = Map.get(agent_totals, :total_tokens, 0)
 
         {
           {:ok,
            %{
              running: running,
              retrying: retrying,
-             codex_totals: codex_totals,
+             agent_totals: agent_totals,
              rate_limits: Map.get(snapshot, :rate_limits),
              polling: Map.get(snapshot, :polling)
            }},
@@ -332,14 +332,14 @@ defmodule SymphonyElixir.StatusDashboard do
 
   defp format_snapshot_content(snapshot_data, tps, terminal_columns_override \\ nil) do
     case snapshot_data do
-      {:ok, %{running: running, retrying: retrying, codex_totals: codex_totals} = snapshot} ->
+      {:ok, %{running: running, retrying: retrying, agent_totals: agent_totals} = snapshot} ->
         rate_limits = Map.get(snapshot, :rate_limits)
         project_link_lines = format_project_link_lines()
         project_refresh_line = format_project_refresh_line(Map.get(snapshot, :polling))
-        codex_input_tokens = Map.get(codex_totals, :input_tokens, 0)
-        codex_output_tokens = Map.get(codex_totals, :output_tokens, 0)
-        codex_total_tokens = Map.get(codex_totals, :total_tokens, 0)
-        codex_seconds_running = Map.get(codex_totals, :seconds_running, 0)
+        agent_input_tokens = Map.get(agent_totals, :input_tokens, 0)
+        agent_output_tokens = Map.get(agent_totals, :output_tokens, 0)
+        agent_total_tokens = Map.get(agent_totals, :total_tokens, 0)
+        agent_seconds_running = Map.get(agent_totals, :seconds_running, 0)
         agent_count = length(running)
         max_agents = Config.settings!().agent.max_concurrent_agents
         running_event_width = running_event_width(terminal_columns_override)
@@ -355,13 +355,13 @@ defmodule SymphonyElixir.StatusDashboard do
              colorize("#{max_agents}", @ansi_gray),
            colorize("│ Throughput: ", @ansi_bold) <> colorize("#{format_tps(tps)} tps", @ansi_cyan),
            colorize("│ Runtime: ", @ansi_bold) <>
-             colorize(format_runtime_seconds(codex_seconds_running), @ansi_magenta),
+             colorize(format_runtime_seconds(agent_seconds_running), @ansi_magenta),
            colorize("│ Tokens: ", @ansi_bold) <>
-             colorize("in #{format_count(codex_input_tokens)}", @ansi_yellow) <>
+             colorize("in #{format_count(agent_input_tokens)}", @ansi_yellow) <>
              colorize(" | ", @ansi_gray) <>
-             colorize("out #{format_count(codex_output_tokens)}", @ansi_yellow) <>
+             colorize("out #{format_count(agent_output_tokens)}", @ansi_yellow) <>
              colorize(" | ", @ansi_gray) <>
-             colorize("total #{format_count(codex_total_tokens)}", @ansi_yellow),
+             colorize("total #{format_count(agent_total_tokens)}", @ansi_yellow),
            colorize("│ Rate Limits: ", @ansi_bold) <> format_rate_limits(rate_limits),
            project_link_lines,
            project_refresh_line,
@@ -553,14 +553,14 @@ defmodule SymphonyElixir.StatusDashboard do
         %{
           running: running,
           retrying: retrying,
-          codex_totals: codex_totals
+          agent_totals: agent_totals
         } = snapshot
         when is_list(running) and is_list(retrying) ->
           {:ok,
            %{
              running: running,
              retrying: retrying,
-             codex_totals: codex_totals,
+             agent_totals: agent_totals,
              rate_limits: Map.get(snapshot, :rate_limits),
              polling: Map.get(snapshot, :polling)
            }}
@@ -592,13 +592,13 @@ defmodule SymphonyElixir.StatusDashboard do
     state = running_entry.state || "unknown"
     state_display = format_cell(to_string(state), @running_stage_width)
     session = running_entry.session_id |> compact_session_id() |> format_cell(@running_session_width)
-    pid = format_cell(running_entry.codex_app_server_pid || "n/a", @running_pid_width)
-    total_tokens = running_entry.codex_total_tokens || 0
+    pid = format_cell(running_entry.agent_pid || "n/a", @running_pid_width)
+    total_tokens = running_entry.agent_total_tokens || 0
     runtime_seconds = running_entry.runtime_seconds || 0
     turn_count = Map.get(running_entry, :turn_count, 0)
     age = format_cell(format_runtime_and_turns(runtime_seconds, turn_count), @running_age_width)
-    event = running_entry.last_codex_event || "none"
-    event_label = format_cell(summarize_message(running_entry.last_codex_message), running_event_width)
+    event = running_entry.last_agent_event || "none"
+    event_label = format_cell(summarize_message(running_entry.last_agent_message), running_event_width)
 
     tokens = format_count(total_tokens) |> format_cell(@running_tokens_width, :right)
 
@@ -1045,8 +1045,8 @@ defmodule SymphonyElixir.StatusDashboard do
     colorize("●", color_code)
   end
 
-  defp snapshot_total_tokens({:ok, %{codex_totals: codex_totals}}) when is_map(codex_totals) do
-    Map.get(codex_totals, :total_tokens, 0)
+  defp snapshot_total_tokens({:ok, %{agent_totals: agent_totals}}) when is_map(agent_totals) do
+    Map.get(agent_totals, :total_tokens, 0)
   end
 
   defp snapshot_total_tokens(_snapshot_data), do: 0
@@ -1068,33 +1068,33 @@ defmodule SymphonyElixir.StatusDashboard do
   end
 
   @doc false
-  @spec humanize_codex_message(term()) :: String.t()
-  def humanize_codex_message(nil), do: "no codex message yet"
+  @spec humanize_agent_message(term()) :: String.t()
+  def humanize_agent_message(nil), do: "no agent message yet"
 
-  def humanize_codex_message(%{event: event, message: message}) do
-    payload = unwrap_codex_message_payload(message)
+  def humanize_agent_message(%{event: event, message: message}) do
+    payload = unwrap_agent_message_payload(message)
 
-    (humanize_codex_event(event, message, payload) || humanize_codex_payload(payload))
+    (humanize_agent_event(event, message, payload) || humanize_agent_payload(payload))
     |> truncate(140)
   end
 
-  def humanize_codex_message(%{message: message}) do
+  def humanize_agent_message(%{message: message}) do
     message
-    |> unwrap_codex_message_payload()
-    |> humanize_codex_payload()
+    |> unwrap_agent_message_payload()
+    |> humanize_agent_payload()
     |> truncate(140)
   end
 
-  def humanize_codex_message(message) do
+  def humanize_agent_message(message) do
     message
-    |> unwrap_codex_message_payload()
-    |> humanize_codex_payload()
+    |> unwrap_agent_message_payload()
+    |> humanize_agent_payload()
     |> truncate(140)
   end
 
-  defp summarize_message(message), do: humanize_codex_message(message)
+  defp summarize_message(message), do: humanize_agent_message(message)
 
-  defp humanize_codex_event(:session_started, _message, payload) do
+  defp humanize_agent_event(:session_started, _message, payload) do
     session_id = map_value(payload, ["session_id", :session_id])
 
     if is_binary(session_id) do
@@ -1104,9 +1104,9 @@ defmodule SymphonyElixir.StatusDashboard do
     end
   end
 
-  defp humanize_codex_event(:turn_input_required, _message, _payload), do: "turn blocked: waiting for user input"
+  defp humanize_agent_event(:turn_input_required, _message, _payload), do: "turn blocked: waiting for user input"
 
-  defp humanize_codex_event(:approval_auto_approved, message, payload) do
+  defp humanize_agent_event(:approval_auto_approved, message, payload) do
     method =
       map_value(payload, ["method", :method]) ||
         map_path(message, ["payload", "method"]) ||
@@ -1124,7 +1124,7 @@ defmodule SymphonyElixir.StatusDashboard do
     if is_binary(decision), do: "#{base}: #{decision}", else: base
   end
 
-  defp humanize_codex_event(:tool_input_auto_answered, message, payload) do
+  defp humanize_agent_event(:tool_input_auto_answered, message, payload) do
     answer = map_value(message, ["answer", :answer])
 
     base =
@@ -1136,23 +1136,23 @@ defmodule SymphonyElixir.StatusDashboard do
     if is_binary(answer), do: "#{base}: #{inline_text(answer)}", else: base
   end
 
-  defp humanize_codex_event(:tool_call_completed, _message, payload),
+  defp humanize_agent_event(:tool_call_completed, _message, payload),
     do: humanize_dynamic_tool_event("dynamic tool call completed", payload)
 
-  defp humanize_codex_event(:tool_call_failed, _message, payload),
+  defp humanize_agent_event(:tool_call_failed, _message, payload),
     do: humanize_dynamic_tool_event("dynamic tool call failed", payload)
 
-  defp humanize_codex_event(:unsupported_tool_call, _message, payload),
+  defp humanize_agent_event(:unsupported_tool_call, _message, payload),
     do: humanize_dynamic_tool_event("unsupported dynamic tool call rejected", payload)
 
-  defp humanize_codex_event(:turn_ended_with_error, message, _payload), do: "turn ended with error: #{format_reason(message)}"
-  defp humanize_codex_event(:startup_failed, message, _payload), do: "startup failed: #{format_reason(message)}"
-  defp humanize_codex_event(:turn_failed, _message, payload), do: humanize_codex_method("turn/failed", payload)
-  defp humanize_codex_event(:turn_cancelled, _message, _payload), do: "turn cancelled"
-  defp humanize_codex_event(:malformed, _message, _payload), do: "malformed JSON event from codex"
-  defp humanize_codex_event(_event, _message, _payload), do: nil
+  defp humanize_agent_event(:turn_ended_with_error, message, _payload), do: "turn ended with error: #{format_reason(message)}"
+  defp humanize_agent_event(:startup_failed, message, _payload), do: "startup failed: #{format_reason(message)}"
+  defp humanize_agent_event(:turn_failed, _message, payload), do: humanize_codex_method("turn/failed", payload)
+  defp humanize_agent_event(:turn_cancelled, _message, _payload), do: "turn cancelled"
+  defp humanize_agent_event(:malformed, _message, _payload), do: "malformed JSON event from agent"
+  defp humanize_agent_event(_event, _message, _payload), do: nil
 
-  defp unwrap_codex_message_payload(%{} = message) do
+  defp unwrap_agent_message_payload(%{} = message) do
     cond do
       is_binary(map_value(message, ["method", :method])) -> message
       is_binary(map_value(message, ["session_id", :session_id])) -> message
@@ -1161,9 +1161,9 @@ defmodule SymphonyElixir.StatusDashboard do
     end
   end
 
-  defp unwrap_codex_message_payload(message), do: message
+  defp unwrap_agent_message_payload(message), do: message
 
-  defp humanize_codex_payload(%{} = payload) do
+  defp humanize_agent_payload(%{} = payload) do
     case map_value(payload, ["method", :method]) do
       method when is_binary(method) ->
         humanize_codex_method(method, payload)
@@ -1186,14 +1186,14 @@ defmodule SymphonyElixir.StatusDashboard do
     end
   end
 
-  defp humanize_codex_payload(payload) when is_binary(payload) do
+  defp humanize_agent_payload(payload) when is_binary(payload) do
     payload
     |> String.replace("\n", " ")
     |> sanitize_ansi_and_control_bytes()
     |> String.trim()
   end
 
-  defp humanize_codex_payload(payload) do
+  defp humanize_agent_payload(payload) do
     payload
     |> inspect(pretty: true, limit: 20)
     |> String.replace("\n", " ")

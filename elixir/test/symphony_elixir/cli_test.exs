@@ -33,7 +33,7 @@ defmodule SymphonyElixir.CLITest do
 
     assert {:error, banner} = CLI.evaluate(["WORKFLOW.md"], deps)
     assert banner =~ "This Symphony implementation is a low key engineering preview."
-    assert banner =~ "Codex will run without any guardrails."
+    assert banner =~ "The configured coding agent will run without any guardrails."
     assert banner =~ "SymphonyElixir is not a supported product and is presented as-is."
     assert banner =~ @ack_flag
     refute_received :file_checked
@@ -53,6 +53,39 @@ defmodule SymphonyElixir.CLITest do
     }
 
     assert :ok = CLI.evaluate([@ack_flag], deps)
+  end
+
+  test "forwards a valid --agent override" do
+    parent = self()
+
+    deps = %{
+      file_regular?: fn _path -> true end,
+      set_workflow_file_path: fn _path -> :ok end,
+      set_logs_root: fn _path -> :ok end,
+      set_server_port_override: fn _port -> :ok end,
+      set_agent_kind_override: fn kind ->
+        send(parent, {:agent_kind_set, kind})
+        :ok
+      end,
+      ensure_all_started: fn -> {:ok, [:symphony_elixir]} end
+    }
+
+    assert :ok = CLI.evaluate([@ack_flag, "--agent", "claude_code", "WORKFLOW.md"], deps)
+    assert_received {:agent_kind_set, "claude_code"}
+  end
+
+  test "rejects an unsupported --agent value" do
+    deps = %{
+      file_regular?: fn _path -> true end,
+      set_workflow_file_path: fn _path -> :ok end,
+      set_logs_root: fn _path -> :ok end,
+      set_server_port_override: fn _port -> :ok end,
+      set_agent_kind_override: fn _kind -> :ok end,
+      ensure_all_started: fn -> {:ok, [:symphony_elixir]} end
+    }
+
+    assert {:error, usage} = CLI.evaluate([@ack_flag, "--agent", "gemini", "WORKFLOW.md"], deps)
+    assert usage =~ "--agent <codex|claude_code>"
   end
 
   test "uses an explicit workflow path override when provided" do

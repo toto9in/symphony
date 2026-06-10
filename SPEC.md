@@ -137,7 +137,8 @@ Symphony is easiest to port when kept in these layers:
 
 ### 3.3 External Dependencies
 
-- Issue tracker API (Linear for `tracker.kind: linear` in this specification version).
+- Issue tracker API (Linear for `tracker.kind: linear`; GitHub Projects for
+  `tracker.kind: github_project`).
 - Local filesystem for workspaces and logs.
 - OPTIONAL workspace population tooling (for example Git CLI, if used).
 - Coding-agent executable that supports the targeted Codex app-server mode.
@@ -349,15 +350,27 @@ Fields:
 
 - `kind` (string)
   - REQUIRED for dispatch.
-  - Current supported value: `linear`
+  - Current supported values: `linear`, `github_project`
 - `endpoint` (string)
   - Default for `tracker.kind == "linear"`: `https://api.linear.app/graphql`
+  - Default for `tracker.kind == "github_project"`: `https://api.github.com/graphql`
 - `api_key` (string)
   - MAY be a literal token or `$VAR_NAME`.
   - Canonical environment variable for `tracker.kind == "linear"`: `LINEAR_API_KEY`.
+  - Canonical environment variable for `tracker.kind == "github_project"`: `GITHUB_TOKEN`.
   - If `$VAR_NAME` resolves to an empty string, treat the key as missing.
 - `project_slug` (string)
   - REQUIRED for dispatch when `tracker.kind == "linear"`.
+- `owner_type` (string)
+  - REQUIRED for dispatch when `tracker.kind == "github_project"`.
+  - Supported values: `org`, `user`.
+- `owner` (string)
+  - REQUIRED for dispatch when `tracker.kind == "github_project"`.
+- `project_number` (integer)
+  - REQUIRED for dispatch when `tracker.kind == "github_project"`.
+- `status_field` (string)
+  - GitHub ProjectV2 single-select field used as the operational issue state.
+  - Default for `tracker.kind == "github_project"`: `Status`.
 - `required_labels` (list of strings)
   - Default: `[]`.
   - An issue MUST contain every configured label to dispatch or continue.
@@ -575,13 +588,21 @@ This section is intentionally redundant so a coding agent can implement the conf
 Extension fields are documented in the extension section that defines them. Core conformance does
 not require recognizing or validating extension fields unless that extension is implemented.
 
-- `tracker.kind`: string, REQUIRED, currently `linear`
-- `tracker.endpoint`: string, default `https://api.linear.app/graphql` when `tracker.kind=linear`
-- `tracker.api_key`: string or `$VAR`, canonical env `LINEAR_API_KEY` when `tracker.kind=linear`
+- `tracker.kind`: string, REQUIRED, currently `linear` or `github_project`
+- `tracker.endpoint`: string, default `https://api.linear.app/graphql` when `tracker.kind=linear`;
+  default `https://api.github.com/graphql` when `tracker.kind=github_project`
+- `tracker.api_key`: string or `$VAR`, canonical env `LINEAR_API_KEY` when `tracker.kind=linear`;
+  canonical env `GITHUB_TOKEN` when `tracker.kind=github_project`
 - `tracker.project_slug`: string, REQUIRED when `tracker.kind=linear`
+- `tracker.owner_type`: string, REQUIRED when `tracker.kind=github_project`, one of `org` or `user`
+- `tracker.owner`: string, REQUIRED when `tracker.kind=github_project`
+- `tracker.project_number`: integer, REQUIRED when `tracker.kind=github_project`
+- `tracker.status_field`: string, default `Status` when `tracker.kind=github_project`
 - `tracker.required_labels`: list of strings, default `[]`
-- `tracker.active_states`: list of strings, default `["Todo", "In Progress"]`
+- `tracker.active_states`: list of strings, default `["Todo", "In Progress"]` for Linear;
+  default `["Ready", "In progress"]` for GitHub Projects
 - `tracker.terminal_states`: list of strings, default `["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]`
+  for Linear; default `["Done"]` for GitHub Projects
 - `polling.interval_ms`: integer, default `30000`
 - `workspace.root`: path resolved to absolute, default `<system-temp>/symphony_workspaces`
 - `hooks.after_create`: shell script or null
@@ -1177,6 +1198,22 @@ Important:
 
 A non-Linear implementation MAY change transport details, but the normalized outputs MUST match the
 domain model in Section 4.
+
+### 11.2.1 Query Semantics (GitHub Projects)
+
+GitHub-specific requirements for `tracker.kind == "github_project"`:
+
+- `tracker.kind == "github_project"`
+- GraphQL endpoint default `https://api.github.com/graphql`
+- Auth token sent in `Authorization: Bearer <token>` header
+- `tracker.owner_type`, `tracker.owner`, and `tracker.project_number` identify the ProjectV2
+- The configured ProjectV2 single-select `tracker.status_field` maps to normalized `issue.state`
+- Expected first-cut status options: `Backlog`, `Ready`, `In progress`, `In review`, `Done`
+- Candidate issue query returns GitHub Issues only; Pull Requests, Draft Issues, and redacted items
+  are ignored
+- `ProjectV2Item.id` MUST NOT replace the GitHub Issue node ID. The GitHub Issue node ID remains
+  `issue.id`; `ProjectV2Item.id` is stored separately for ProjectV2 mutations.
+- Pagination REQUIRED for ProjectV2 items
 
 ### 11.3 Normalization Rules
 

@@ -49,6 +49,10 @@ defmodule SymphonyElixir.Config.Schema do
       field(:endpoint, :string, default: "https://api.linear.app/graphql")
       field(:api_key, :string)
       field(:project_slug, :string)
+      field(:owner_type, :string)
+      field(:owner, :string)
+      field(:project_number, :integer)
+      field(:status_field, :string)
       field(:assignee, :string)
       field(:required_labels, {:array, :string}, default: [])
       field(:active_states, {:array, :string}, default: ["Todo", "In Progress"])
@@ -60,7 +64,20 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:kind, :endpoint, :api_key, :project_slug, :assignee, :required_labels, :active_states, :terminal_states],
+        [
+          :kind,
+          :endpoint,
+          :api_key,
+          :project_slug,
+          :owner_type,
+          :owner,
+          :project_number,
+          :status_field,
+          :assignee,
+          :required_labels,
+          :active_states,
+          :terminal_states
+        ],
         empty_values: []
       )
       |> update_change(:required_labels, fn labels ->
@@ -134,6 +151,7 @@ defmodule SymphonyElixir.Config.Schema do
 
     @primary_key false
     embedded_schema do
+      field(:kind, :string, default: "codex")
       field(:max_concurrent_agents, :integer, default: 10)
       field(:max_turns, :integer, default: 20)
       field(:max_retry_backoff_ms, :integer, default: 300_000)
@@ -145,7 +163,7 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:max_concurrent_agents, :max_turns, :max_retry_backoff_ms, :max_concurrent_agents_by_state],
+        [:kind, :max_concurrent_agents, :max_turns, :max_retry_backoff_ms, :max_concurrent_agents_by_state],
         empty_values: []
       )
       |> validate_number(:max_concurrent_agents, greater_than: 0)
@@ -192,6 +210,51 @@ defmodule SymphonyElixir.Config.Schema do
           :approval_policy,
           :thread_sandbox,
           :turn_sandbox_policy,
+          :turn_timeout_ms,
+          :read_timeout_ms,
+          :stall_timeout_ms
+        ],
+        empty_values: []
+      )
+      |> validate_required([:command])
+      |> validate_number(:turn_timeout_ms, greater_than: 0)
+      |> validate_number(:read_timeout_ms, greater_than: 0)
+      |> validate_number(:stall_timeout_ms, greater_than_or_equal_to: 0)
+    end
+  end
+
+  defmodule ClaudeCode do
+    @moduledoc false
+    use Ecto.Schema
+    import Ecto.Changeset
+
+    @primary_key false
+    embedded_schema do
+      field(:command, :string, default: "claude")
+      field(:model, :string)
+      field(:permission_mode, :string, default: "bypassPermissions")
+      field(:allowed_tools, {:array, :string}, default: [])
+      field(:disallowed_tools, {:array, :string}, default: [])
+      field(:mcp_config, :string)
+      field(:extra_args, {:array, :string}, default: [])
+      field(:turn_timeout_ms, :integer, default: 3_600_000)
+      field(:read_timeout_ms, :integer, default: 5_000)
+      field(:stall_timeout_ms, :integer, default: 300_000)
+    end
+
+    @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+    def changeset(schema, attrs) do
+      schema
+      |> cast(
+        attrs,
+        [
+          :command,
+          :model,
+          :permission_mode,
+          :allowed_tools,
+          :disallowed_tools,
+          :mcp_config,
+          :extra_args,
           :turn_timeout_ms,
           :read_timeout_ms,
           :stall_timeout_ms
@@ -274,6 +337,7 @@ defmodule SymphonyElixir.Config.Schema do
     embeds_one(:worker, Worker, on_replace: :update, defaults_to_struct: true)
     embeds_one(:agent, Agent, on_replace: :update, defaults_to_struct: true)
     embeds_one(:codex, Codex, on_replace: :update, defaults_to_struct: true)
+    embeds_one(:claude_code, ClaudeCode, on_replace: :update, defaults_to_struct: true)
     embeds_one(:hooks, Hooks, on_replace: :update, defaults_to_struct: true)
     embeds_one(:observability, Observability, on_replace: :update, defaults_to_struct: true)
     embeds_one(:server, Server, on_replace: :update, defaults_to_struct: true)
@@ -366,16 +430,19 @@ defmodule SymphonyElixir.Config.Schema do
     |> cast_embed(:worker, with: &Worker.changeset/2)
     |> cast_embed(:agent, with: &Agent.changeset/2)
     |> cast_embed(:codex, with: &Codex.changeset/2)
+    |> cast_embed(:claude_code, with: &ClaudeCode.changeset/2)
     |> cast_embed(:hooks, with: &Hooks.changeset/2)
     |> cast_embed(:observability, with: &Observability.changeset/2)
     |> cast_embed(:server, with: &Server.changeset/2)
   end
 
   defp finalize_settings(settings) do
+    tracker = apply_tracker_kind_defaults(settings.tracker)
+
     tracker = %{
-      settings.tracker
-      | api_key: resolve_secret_setting(settings.tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        assignee: resolve_secret_setting(settings.tracker.assignee, System.get_env("LINEAR_ASSIGNEE"))
+      tracker
+      | api_key: resolve_secret_setting(tracker.api_key, tracker_api_key_fallback(tracker.kind)),
+        assignee: resolve_secret_setting(tracker.assignee, tracker_assignee_fallback(tracker.kind))
     }
 
     workspace = %{
@@ -391,6 +458,42 @@ defmodule SymphonyElixir.Config.Schema do
 
     %{settings | tracker: tracker, workspace: workspace, codex: codex}
   end
+
+  defp apply_tracker_kind_defaults(%Tracker{kind: "github_project"} = tracker) do
+    %{
+      tracker
+      | endpoint: github_endpoint_default(tracker.endpoint),
+        status_field: default_blank_string(tracker.status_field, "Status"),
+        active_states: github_active_states_default(tracker.active_states),
+        terminal_states: github_terminal_states_default(tracker.terminal_states)
+    }
+  end
+
+  defp apply_tracker_kind_defaults(%Tracker{} = tracker), do: tracker
+
+  defp github_endpoint_default("https://api.linear.app/graphql"), do: "https://api.github.com/graphql"
+  defp github_endpoint_default(nil), do: "https://api.github.com/graphql"
+  defp github_endpoint_default(endpoint), do: endpoint
+
+  defp github_active_states_default(["Todo", "In Progress"]), do: ["Ready", "In progress"]
+  defp github_active_states_default(nil), do: ["Ready", "In progress"]
+  defp github_active_states_default(states), do: states
+
+  defp github_terminal_states_default(["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]), do: ["Done"]
+  defp github_terminal_states_default(nil), do: ["Done"]
+  defp github_terminal_states_default(states), do: states
+
+  defp default_blank_string(value, default) when is_binary(value) do
+    if String.trim(value) == "", do: default, else: value
+  end
+
+  defp default_blank_string(_value, default), do: default
+
+  defp tracker_api_key_fallback("github_project"), do: System.get_env("GITHUB_TOKEN")
+  defp tracker_api_key_fallback(_kind), do: System.get_env("LINEAR_API_KEY")
+
+  defp tracker_assignee_fallback("github_project"), do: System.get_env("GITHUB_ASSIGNEE")
+  defp tracker_assignee_fallback(_kind), do: System.get_env("LINEAR_ASSIGNEE")
 
   defp normalize_keys(value) when is_map(value) do
     Enum.reduce(value, %{}, fn {key, raw_value}, normalized ->
